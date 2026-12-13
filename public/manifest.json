@@ -1,0 +1,11 @@
+{
+  "name": "HPPin: Buku Kas HPP & Stok UMKM F&B",
+  "short_name": "HPPin",
+  "description": "Aplikasi pencatatan HPP per porsi otomatis dari nota suplier dan pemantauan stok bahan baku UMKM kuliner Indonesia.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#047857",
+  "orientation": "portrait-primary",
+  "lang": "id-ID"
+}

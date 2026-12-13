@@ -1,0 +1,634 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  OWNER
+  STAFF
+}
+
+enum CostingMethod {
+  WEIGHTED_AVG
+  LAST_PRICE
+}
+
+enum BaseUnit {
+  g
+  ml
+  pcs
+}
+
+enum ReceiptStatus {
+  DRAFT_REVIEW
+  CONFIRMED
+  CANCELLED
+}
+
+enum MovementType {
+  IN_PURCHASE
+  OUT_SALE
+  ADJUST_OPNAME
+  OUT_WASTE
+}
+
+enum SaleSource {
+  MANUAL
+  CSV_IMPORT
+}
+
+enum PlanTier {
+  FREE_TRIAL
+  STARTER
+  PRO
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+  EXPIRED
+  VOID
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum AuthTokenPurpose {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
+enum DeliveryChannel {
+  GOFOOD
+  GRABFOOD
+  SHOPEEFOOD
+}
+
+enum OjolGoalMode {
+  MATCH_DINE_IN_PROFIT
+  TARGET_NET_MARGIN
+}
+
+model Tenant {
+  id                   String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                 String
+  slug                 String?       @unique
+  businessType         String?       @map("business_type")
+  defaultCostingMethod CostingMethod @default(WEIGHTED_AVG) @map("default_costing_method")
+  timezone             String        @default("Asia/Jakarta")
+  isSuspended          Boolean       @default(false) @map("is_suspended")
+  suspendedReason      String?       @map("suspended_reason")
+  createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  outlets              Outlet[]
+  users                User[]
+  suppliers            Supplier[]
+  ingredients          Ingredient[]
+  ingredientUnits      IngredientUnit[]
+  ingredientAliases    IngredientAlias[]
+  receipts             Receipt[]
+  receiptItems         ReceiptItem[]
+  priceHistory         PriceHistory[]
+  stockMovements       StockMovement[]
+  menus                Menu[]
+  recipes              Recipe[]
+  recipeItems          RecipeItem[]
+  overheadCosts        OverheadCost[]
+  priceRecommendations PriceRecommendation[]
+  menuHppSnapshots     MenuHppSnapshot[]
+  sales                Sale[]
+  saleItems            SaleItem[]
+  subscription         Subscription?
+  billingInvoices      BillingInvoice[]
+  usageCounters        UsageCounter[]
+  staffInvitations     StaffInvitation[]
+  auditLogs            AuditLog[]
+  menuChannelPrices    MenuChannelPrice[]
+
+  @@map("tenants")
+}
+
+model Outlet {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  name      String
+  address   String?
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  users            User[]
+  receipts         Receipt[]
+  stockMovements   StockMovement[]
+  sales            Sale[]
+  staffInvitations StaffInvitation[]
+
+  @@index([tenantId])
+  @@map("outlets")
+}
+
+model User {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  defaultOutletId String?   @map("default_outlet_id") @db.Uuid
+  fullName        String    @map("full_name")
+  email           String    @unique
+  passwordHash    String    @map("password_hash")
+  role            UserRole  @default(OWNER)
+  isSuperAdmin    Boolean   @default(false) @map("is_super_admin")
+  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(6)
+  isActive        Boolean   @default(true) @map("is_active")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant          Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  defaultOutlet   Outlet?           @relation(fields: [defaultOutletId], references: [id], onDelete: SetNull)
+  receipts        Receipt[]
+  authTokens      AuthToken[]
+  sentInvitations StaffInvitation[]
+  auditLogs       AuditLog[]
+
+  @@index([tenantId])
+  @@map("users")
+}
+
+model AuthToken {
+  id         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String           @map("user_id") @db.Uuid
+  tokenHash  String           @unique @map("token_hash")
+  purpose    AuthTokenPurpose
+  expiresAt  DateTime         @map("expires_at") @db.Timestamptz(6)
+  consumedAt DateTime?        @map("consumed_at") @db.Timestamptz(6)
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@map("auth_tokens")
+}
+
+model StaffInvitation {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String           @map("tenant_id") @db.Uuid
+  outletId    String?          @map("outlet_id") @db.Uuid
+  invitedById String?          @map("invited_by_id") @db.Uuid
+  email       String
+  fullName    String           @map("full_name")
+  role        UserRole         @default(STAFF)
+  tokenHash   String           @unique @map("token_hash")
+  status      InvitationStatus @default(PENDING)
+  expiresAt   DateTime         @map("expires_at") @db.Timestamptz(6)
+  acceptedAt  DateTime?        @map("accepted_at") @db.Timestamptz(6)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant    Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outlet    Outlet? @relation(fields: [outletId], references: [id], onDelete: SetNull)
+  invitedBy User?   @relation(fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status])
+  @@map("staff_invitations")
+}
+
+model Subscription {
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId           String             @unique @map("tenant_id") @db.Uuid
+  planTier           PlanTier           @default(FREE_TRIAL) @map("plan_tier")
+  status             SubscriptionStatus @default(TRIALING)
+  monthlyScanLimit   Int                @default(15) @map("monthly_scan_limit")
+  maxOutlets         Int                @default(1) @map("max_outlets")
+  maxStaffUsers      Int                @default(2) @map("max_staff_users")
+  priceMonthlyRp     Int                @default(0) @map("price_monthly_rp")
+  currentPeriodStart DateTime           @default(now()) @map("current_period_start") @db.Timestamptz(6)
+  currentPeriodEnd   DateTime           @map("current_period_end") @db.Timestamptz(6)
+  externalCustomerId String?            @map("external_customer_id")
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@map("subscriptions")
+}
+
+model BillingInvoice {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String        @map("tenant_id") @db.Uuid
+  invoiceNumber String        @unique @map("invoice_number")
+  planTier      PlanTier      @map("plan_tier")
+  amountRp      Int           @map("amount_rp")
+  status        InvoiceStatus @default(PENDING)
+  paymentMethod String?       @map("payment_method")
+  externalRef   String?       @map("external_ref")
+  paidAt        DateTime?     @map("paid_at") @db.Timestamptz(6)
+  dueDate       DateTime      @map("due_date") @db.Timestamptz(6)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@map("billing_invoices")
+}
+
+model UsageCounter {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  periodYm         String   @map("period_ym")
+  receiptScansUsed Int      @default(0) @map("receipt_scans_used")
+  geminiCallsUsed  Int      @default(0) @map("gemini_calls_used")
+  storageBytesUsed BigInt   @default(0) @map("storage_bytes_used")
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, periodYm])
+  @@index([tenantId])
+  @@map("usage_counters")
+}
+
+model AuditLog {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String?  @map("entity_id")
+  metadata    Json?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actor  User?  @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@map("audit_logs")
+}
+
+model Supplier {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  name      String
+  phone     String?
+  address   String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant            Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  receipts          Receipt[]
+  priceHistory      PriceHistory[]
+  ingredientAliases IngredientAlias[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("suppliers")
+}
+
+model Ingredient {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  name          String
+  category      String?
+  baseUnit      BaseUnit @map("base_unit")
+  currentStock  Decimal  @default(0) @map("current_stock") @db.Decimal(14, 3)
+  minStock      Decimal  @default(0) @map("min_stock") @db.Decimal(14, 3)
+  avgCostMilli  BigInt   @default(0) @map("avg_cost_milli")
+  lastCostMilli BigInt   @default(0) @map("last_cost_milli")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  units          IngredientUnit[]
+  aliases        IngredientAlias[]
+  receiptItems   ReceiptItem[]
+  priceHistory   PriceHistory[]
+  stockMovements StockMovement[]
+  recipeItems    RecipeItem[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("ingredients")
+}
+
+model IngredientUnit {
+  id           String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String  @map("tenant_id") @db.Uuid
+  ingredientId String  @map("ingredient_id") @db.Uuid
+  unitName     String  @map("unit_name")
+  toBaseFactor Decimal @map("to_base_factor") @db.Decimal(14, 4)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+
+  @@unique([ingredientId, unitName])
+  @@index([tenantId])
+  @@map("ingredient_units")
+}
+
+model IngredientAlias {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  ingredientId   String   @map("ingredient_id") @db.Uuid
+  supplierId     String?  @map("supplier_id") @db.Uuid
+  rawName        String   @map("raw_name")
+  normalizedName String   @map("normalized_name")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  supplier   Supplier?  @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, normalizedName])
+  @@index([tenantId, ingredientId])
+  @@map("ingredient_aliases")
+}
+
+model Receipt {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String        @map("tenant_id") @db.Uuid
+  outletId        String        @map("outlet_id") @db.Uuid
+  supplierId      String?       @map("supplier_id") @db.Uuid
+  uploadedById    String?       @map("uploaded_by_id") @db.Uuid
+  supplierNameRaw String?       @map("supplier_name_raw")
+  receiptNumber   String?       @map("receipt_number")
+  imagePath       String?       @map("image_path")
+  storageDriver   String        @default("LOCAL") @map("storage_driver")
+  receiptDate     DateTime      @map("receipt_date") @db.Date
+  totalAmount     Int           @map("total_amount")
+  status          ReceiptStatus @default(DRAFT_REVIEW)
+  ocrProvider     String        @default("GEMINI") @map("ocr_provider")
+  rawOcrPayload   Json?         @map("raw_ocr_payload")
+  notes           String?
+  confirmedAt     DateTime?     @map("confirmed_at") @db.Timestamptz(6)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outlet     Outlet        @relation(fields: [outletId], references: [id], onDelete: Restrict)
+  supplier   Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  uploadedBy User?         @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  items      ReceiptItem[]
+
+  @@index([tenantId, receiptDate])
+  @@index([tenantId, status])
+  @@map("receipts")
+}
+
+model ReceiptItem {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  receiptId        String   @map("receipt_id") @db.Uuid
+  ingredientId     String?  @map("ingredient_id") @db.Uuid
+  rawName          String   @map("raw_name")
+  qty              Decimal  @db.Decimal(12, 3)
+  rawUnit          String   @map("raw_unit")
+  conversionFactor Decimal? @map("conversion_factor") @db.Decimal(14, 4)
+  baseQty          Decimal? @map("base_qty") @db.Decimal(14, 3)
+  unitPrice        Int      @map("unit_price")
+  totalPrice       Int      @map("total_price")
+  confidenceScore  Decimal  @default(1.0) @map("confidence_score") @db.Decimal(4, 3)
+  isLowConfidence  Boolean  @default(false) @map("is_low_confidence")
+  validationFlags  Json     @default("[]") @map("validation_flags")
+
+  tenant       Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  receipt      Receipt        @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  ingredient   Ingredient?    @relation(fields: [ingredientId], references: [id], onDelete: SetNull)
+  priceHistory PriceHistory[]
+
+  @@index([tenantId, receiptId])
+  @@index([tenantId, ingredientId])
+  @@map("receipt_items")
+}
+
+model PriceHistory {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  ingredientId      String   @map("ingredient_id") @db.Uuid
+  supplierId        String?  @map("supplier_id") @db.Uuid
+  receiptItemId     String?  @map("receipt_item_id") @db.Uuid
+  costPerBaseMilli  BigInt   @map("cost_per_base_milli")
+  purchaseUnitPrice Int      @map("purchase_unit_price")
+  purchaseQty       Decimal  @map("purchase_qty") @db.Decimal(12, 3)
+  purchaseUnit      String   @map("purchase_unit")
+  recordedAt        DateTime @default(now()) @map("recorded_at") @db.Timestamptz(6)
+
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  ingredient  Ingredient   @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+  supplier    Supplier?    @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  receiptItem ReceiptItem? @relation(fields: [receiptItemId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, ingredientId, recordedAt])
+  @@map("price_history")
+}
+
+model StockMovement {
+  id            String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String       @map("tenant_id") @db.Uuid
+  outletId      String?      @map("outlet_id") @db.Uuid
+  ingredientId  String       @map("ingredient_id") @db.Uuid
+  movementType  MovementType @map("movement_type")
+  qtyChange     Decimal      @map("qty_change") @db.Decimal(14, 3)
+  balanceAfter  Decimal      @map("balance_after") @db.Decimal(14, 3)
+  unitCostMilli BigInt?      @map("unit_cost_milli")
+  referenceType String?      @map("reference_type")
+  referenceId   String?      @map("reference_id") @db.Uuid
+  notes         String?
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outlet     Outlet?    @relation(fields: [outletId], references: [id], onDelete: SetNull)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, ingredientId, createdAt])
+  @@map("stock_movements")
+}
+
+model Menu {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  name                String
+  category            String?
+  currentSellingPrice Int      @map("current_selling_price")
+  targetMarginPct     Decimal  @map("target_margin_pct") @db.Decimal(5, 2)
+  cachedHpp           Int      @default(0) @map("cached_hpp")
+  currentMarginPct    Decimal  @default(0) @map("current_margin_pct") @db.Decimal(6, 2)
+  isMarginAlert       Boolean  @default(false) @map("is_margin_alert")
+  isActive            Boolean  @default(true) @map("is_active")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant          Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  recipe          Recipe?
+  overheadCosts   OverheadCost[]
+  recommendations PriceRecommendation[]
+  hppSnapshots    MenuHppSnapshot[]
+  saleItems       SaleItem[]
+  channelPrices   MenuChannelPrice[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId, isMarginAlert])
+  @@map("menus")
+}
+
+model MenuChannelPrice {
+  id                    String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String          @map("tenant_id") @db.Uuid
+  menuId                String          @map("menu_id") @db.Uuid
+  channel               DeliveryChannel
+  goalMode              OjolGoalMode    @default(MATCH_DINE_IN_PROFIT) @map("goal_mode")
+  commissionPct         Decimal         @default(20) @map("commission_pct") @db.Decimal(5, 2)
+  taxOnCommissionPct    Decimal         @default(0) @map("tax_on_commission_pct") @db.Decimal(5, 2)
+  fixedPlatformFeeRp    Int             @default(0) @map("fixed_platform_fee_rp")
+  extraPackagingRp      Int             @default(0) @map("extra_packaging_rp")
+  merchantPromoPct      Decimal         @default(0) @map("merchant_promo_pct") @db.Decimal(5, 2)
+  merchantPromoFixedRp  Int             @default(0) @map("merchant_promo_fixed_rp")
+  activeListedPriceRp   Int?            @map("active_listed_price_rp")
+  recommendedPriceRp    Int             @default(0) @map("recommended_price_rp")
+  netPayoutRp           Int             @default(0) @map("net_payout_rp")
+  netProfitRp           Int             @default(0) @map("net_profit_rp")
+  isChannelMarginAlert  Boolean         @default(false) @map("is_channel_margin_alert")
+  isActive              Boolean         @default(true) @map("is_active")
+  updatedAt             DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  menu   Menu   @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@unique([menuId, channel])
+  @@index([tenantId, isChannelMarginAlert])
+  @@map("menu_channel_prices")
+}
+
+model Recipe {
+  id                    String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String         @map("tenant_id") @db.Uuid
+  menuId                String         @unique @map("menu_id") @db.Uuid
+  portionYield          Int            @default(1) @map("portion_yield")
+  costingMethodOverride CostingMethod? @map("costing_method_override")
+  notes                 String?
+  updatedAt             DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  menu   Menu         @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  items  RecipeItem[]
+
+  @@index([tenantId])
+  @@map("recipes")
+}
+
+model RecipeItem {
+  id           String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String  @map("tenant_id") @db.Uuid
+  recipeId     String  @map("recipe_id") @db.Uuid
+  ingredientId String  @map("ingredient_id") @db.Uuid
+  qtyNeeded    Decimal @map("qty_needed") @db.Decimal(14, 3)
+  displayQty   Decimal @map("display_qty") @db.Decimal(12, 3)
+  displayUnit  String  @map("display_unit")
+  yieldPct     Decimal @default(100) @map("yield_pct") @db.Decimal(5, 2)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  recipe     Recipe     @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
+
+  @@unique([recipeId, ingredientId])
+  @@index([tenantId, ingredientId])
+  @@map("recipe_items")
+}
+
+model OverheadCost {
+  id               String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String  @map("tenant_id") @db.Uuid
+  menuId           String? @map("menu_id") @db.Uuid
+  name             String
+  amountPerPortion Int     @map("amount_per_portion")
+  isActive         Boolean @default(true) @map("is_active")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  menu   Menu?  @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, menuId])
+  @@map("overhead_costs")
+}
+
+model PriceRecommendation {
+  id                       String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId                 String   @map("tenant_id") @db.Uuid
+  menuId                   String   @map("menu_id") @db.Uuid
+  hppSnapshot              Int      @map("hpp_snapshot")
+  targetMarginPct          Decimal  @map("target_margin_pct") @db.Decimal(5, 2)
+  competitorPrice          Int?     @map("competitor_price")
+  rawRecommendedPrice      Int      @map("raw_recommended_price")
+  psychologicalPrice       Int      @map("psychological_price")
+  actualMarginPct          Decimal  @map("actual_margin_pct") @db.Decimal(6, 2)
+  breakEvenPrice           Int      @map("break_even_price")
+  fixedMonthlyCost         Int?     @map("fixed_monthly_cost")
+  breakEvenMonthlyPortions Int?     @map("break_even_monthly_portions")
+  explanation              String?
+  generatedAt              DateTime @default(now()) @map("generated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  menu   Menu   @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, menuId, generatedAt])
+  @@map("price_recommendations")
+}
+
+model MenuHppSnapshot {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  menuId       String   @map("menu_id") @db.Uuid
+  hppAmount    Int      @map("hpp_amount")
+  recordedDate DateTime @map("recorded_date") @db.Date
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  menu   Menu   @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@unique([menuId, recordedDate])
+  @@index([tenantId, menuId, recordedDate])
+  @@map("menu_hpp_snapshots")
+}
+
+model Sale {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String     @map("tenant_id") @db.Uuid
+  outletId     String     @map("outlet_id") @db.Uuid
+  saleDate     DateTime   @map("sale_date") @db.Date
+  source       SaleSource @default(MANUAL)
+  totalRevenue Int        @map("total_revenue")
+  totalCogs    Int        @map("total_cogs")
+  notes        String?
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  outlet Outlet     @relation(fields: [outletId], references: [id], onDelete: Restrict)
+  items  SaleItem[]
+
+  @@index([tenantId, saleDate])
+  @@map("sales")
+}
+
+model SaleItem {
+  id               String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String @map("tenant_id") @db.Uuid
+  saleId           String @map("sale_id") @db.Uuid
+  menuId           String @map("menu_id") @db.Uuid
+  qtySold          Int    @map("qty_sold")
+  unitSellingPrice Int    @map("unit_selling_price")
+  unitHppSnapshot  Int    @map("unit_hpp_snapshot")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sale   Sale   @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  menu   Menu   @relation(fields: [menuId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, saleId])
+  @@map("sale_items")
+}
