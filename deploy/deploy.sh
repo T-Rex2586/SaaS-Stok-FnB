@@ -201,7 +201,7 @@ ensure_n8n() {
     "TZ=Asia/Jakarta" "DB_TYPE=postgresdb" "DB_POSTGRESDB_HOST=$PG_FQDN" \
     "DB_POSTGRESDB_PORT=5432" "DB_POSTGRESDB_DATABASE=hppin_db" \
     "DB_POSTGRESDB_USER=hppin_admin" "DB_POSTGRESDB_PASSWORD=$DB_ADMIN_PASSWORD" \
-    "DB_POSTGRESDB_SCHEMA=n8n" "DB_POSTGRESDB_SSL=true" -o none
+    "DB_POSTGRESDB_SCHEMA=n8n" "DB_POSTGRESDB_SSL_ENABLED=true" -o none
 }
 
 wait_http() { # $1 = base url, $2 = path
