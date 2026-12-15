@@ -265,6 +265,11 @@ log "Init SQL + migrasi Prisma (dijalankan dari mesin ini terhadap Azure PG)..."
 DATABASE_URL="$DATABASE_URL" DIRECT_URL="$DIRECT_URL" \
   npx prisma db execute --file docker/init-db.sql --url "$DIRECT_URL" \
   || die "init SQL gagal (cek firewall/SSL Postgres)"
+# init-db.sql memakai password dev untuk role RLS; samakan dengan DATABASE_URL cloud
+echo "ALTER ROLE hppin_app WITH PASSWORD '$DB_APP_PASSWORD';" \
+  | DATABASE_URL="$DATABASE_URL" DIRECT_URL="$DIRECT_URL" \
+    npx prisma db execute --stdin --url "$DIRECT_URL" \
+  || die "sinkronisasi password role hppin_app gagal"
 DATABASE_URL="$DATABASE_URL" DIRECT_URL="$DIRECT_URL" npx prisma migrate deploy \
   || die "prisma migrate deploy gagal"
 
