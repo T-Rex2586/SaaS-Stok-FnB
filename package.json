@@ -5,8 +5,9 @@
   "description": "SaaS Manajemen HPP & Stok Berbasis AI untuk UMKM F&B Indonesia",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "prisma generate && next build",
     "start": "next start",
+    "start:azure": "prisma db execute --file docker/init-db.sql --url \"$DIRECT_URL\" && prisma migrate deploy && next start",
     "lint": "next lint",
     "test": "vitest run",
     "test:watch": "vitest",

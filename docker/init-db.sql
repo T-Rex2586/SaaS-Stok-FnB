@@ -15,3 +15,7 @@ GRANT CONNECT ON DATABASE hppin_db TO hppin_app;
 GRANT USAGE ON SCHEMA public TO hppin_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO hppin_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO hppin_app;
+
+-- Schema terpisah untuk instance n8n (workflow alert & reorder) di cloud;
+-- n8n terhubung sebagai admin, tabel n8n tak terpengaruh RLS public.
+CREATE SCHEMA IF NOT EXISTS n8n;

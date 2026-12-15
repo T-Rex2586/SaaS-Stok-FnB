@@ -3,9 +3,11 @@ node_modules/
 out/
 dist/
 coverage/
-storage/
+/storage/
 .env
 .env.local
+.env.production
+deploy/.env.production
 *.tsbuildinfo
 next-env.d.ts
 *.traineddata
