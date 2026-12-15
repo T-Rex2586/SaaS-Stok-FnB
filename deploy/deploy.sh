@@ -8,7 +8,11 @@
 #   App Service (Linux, Node 22)  : P1 — build oleh Oryx server-side (tanpa
 #                                   Docker/ACR), URL deterministik, TLS otomatis
 #   Storage Blob                  : container 'receipts' (foto struk, S3 Gateway)
-#   Container Apps Env (Express)  : n8n — image publik, TLS otomatis, auto-scale
+#   App Service (Linux, Node 22)  : P1 — build standalone lokal (tanpa Docker/
+#                                   Oryx), URL deterministik, TLS otomatis
+#   App Service (container n8n)   : n8n — image publik n8nio/n8n di plan yang
+#                                   sama, TLS otomatis
+#   Storage Blob                  : container 'receipts' (foto struk, S3 Gateway)
 #   PostgreSQL Flexible Server    : Burstable B1ms, DB hppin_db + schema n8n
 #
 # Migrasi DB otomatis: startup App Service menjalankan
@@ -30,8 +34,6 @@ cd "$SCRIPT_DIR/.."
 # ---- Konfigurasi target ------------------------------------------------------
 LOCATION="southeastasia"
 RG="rg-hppin"
-ENV_NAME="cae-hppin"
-APP_N8N="n8n"
 PLAN_NAME="asp-hppin"
 PLAN_SKU="${PLAN_SKU:-B1}"        # B1 = selalu-hangat (~$13/bln); F1 = gratis
                                   # (kuota F1 langganan ini 0 — dipakai app lain)
@@ -104,6 +106,8 @@ STG_NAME="sthppin${UNIQ:0:10}"
 WEBAPP_NAME="hppin-${UNIQ:0:8}"                  # harus unik global (.azurewebsites.net)
 WEBAPP_URL="https://${WEBAPP_NAME}.azurewebsites.net"
 PG_FQDN="${PG_SERVER_NAME:+${PG_SERVER_NAME}.postgres.database.azure.com}"
+WEBAPP_N8N="n8n-${UNIQ:0:8}"
+N8N_URL="https://${WEBAPP_N8N}.azurewebsites.net"
 
 # ---- Helper -------------------------------------------------------------------
 ensure_group() {
@@ -120,12 +124,6 @@ ensure_storage() {
     || az storage container create -n receipts --connection-string "$conn" -o none
 }
 
-ensure_env() {
-  az containerapp env show -g "$RG" -n "$ENV_NAME" -o none 2>/dev/null \
-    || az containerapp env create -g "$RG" -n "$ENV_NAME" -l "$LOCATION" \
-         --logs-destination none -o none
-}
-
 persist_pg_name() { # $1 = nama server
   if grep -q '^PG_SERVER_NAME=' "$ENV_FILE"; then
     sed -i "s|^PG_SERVER_NAME=.*|PG_SERVER_NAME=\"$1\"|" "$ENV_FILE"
@@ -135,6 +133,7 @@ persist_pg_name() { # $1 = nama server
 }
 
 ensure_pg() {
+  PG_NAME="${PG_SERVER_NAME:-}"
   local st
   st="$(az provider show -n Microsoft.DBforPostgreSQL --query registrationState -o tsv 2>/dev/null || echo NotFound)"
   if [ "$st" != "Registered" ]; then
@@ -190,24 +189,19 @@ ensure_webapp() {
          --runtime "NODE:22-lts" -o none
 }
 
-fqdn_of()  { az containerapp show -g "$RG" -n "$1" --query "properties.configuration.ingress.fqdn" -o tsv; }
-
-create_placeholder() { # $1 = nama app container
-  if az containerapp show -g "$RG" -n "$1" -o none 2>/dev/null; then return 0; fi
-  log "Membuat app placeholder utk reservasi FQDN ($1)..."
-  az containerapp create -g "$RG" -n "$1" \
-    --environment "$ENV_ID" \
-    --image "mcr.microsoft.com/azuredocs/containerapps-helloworld:latest" \
-    --ingress external --target-port 80 \
-    --cpu 0.25 --memory 0.5Gi -o none
-}
-
-recreate_app() { # $1 = nama app, sisanya diteruskan ke `az containerapp create`
-  local name="$1"; shift
-  if az containerapp show -g "$RG" -n "$name" -o none 2>/dev/null; then
-    az containerapp delete -g "$RG" -n "$name" --yes -o none
-  fi
-  az containerapp create -g "$RG" -n "$name" "$@" -o none
+ensure_n8n() {
+  az webapp show -g "$RG" -n "$WEBAPP_N8N" -o none 2>/dev/null \
+    || az webapp create -g "$RG" -p "$PLAN_NAME" -n "$WEBAPP_N8N" \
+         --deployment-container-image-name "n8nio/n8n:latest" -o none
+  # N8N_USER_FOLDER=/tmp: volume /home App Service menimpa /home/node/.n8n
+  az webapp config appsettings set -g "$RG" -n "$WEBAPP_N8N" --settings \
+    "WEBSITES_PORT=5678" "N8N_USER_FOLDER=/tmp/.n8n" "WEBHOOK_URL=$N8N_URL/" \
+    "N8N_HOST=$WEBAPP_N8N.azurewebsites.net" "N8N_PROTOCOL=https" \
+    "N8N_ENCRYPTION_KEY=$N8N_ENCRYPTION_KEY" "GENERIC_TIMEZONE=Asia/Jakarta" \
+    "TZ=Asia/Jakarta" "DB_TYPE=postgresdb" "DB_POSTGRESDB_HOST=$PG_FQDN" \
+    "DB_POSTGRESDB_PORT=5432" "DB_POSTGRESDB_DATABASE=hppin_db" \
+    "DB_POSTGRESDB_USER=hppin_admin" "DB_POSTGRESDB_PASSWORD=$DB_ADMIN_PASSWORD" \
+    "DB_POSTGRESDB_SCHEMA=n8n" "DB_POSTGRESDB_SSL=true" -o none
 }
 
 wait_http() { # $1 = base url, $2 = path
@@ -230,6 +224,11 @@ ensure_storage
 
 log "== 3/6 PostgreSQL Flexible Server =="
 ensure_pg
+az postgres flexible-server db show -g "$RG" -s "$PG_NAME" -n hppin_db -o none 2>/dev/null \
+  || az postgres flexible-server db create -g "$RG" -s "$PG_NAME" -n hppin_db -o none
+# Extension wajib di-allow-list di server (init SQL memakai pgcrypto & pg_trgm)
+az postgres flexible-server parameter set -g "$RG" -s "$PG_NAME" \
+  --name azure.extensions --value "PGCRYPTO,PG_TRGM" -o none
 log "Postgres FQDN: $PG_FQDN"
 
 DATABASE_URL="postgresql://hppin_app:${DB_APP_PASSWORD}@${PG_FQDN}:5432/hppin_db?schema=public&sslmode=require"
@@ -248,7 +247,7 @@ SETTINGS=(
   "R2_SECRET_ACCESS_KEY=$(az storage account keys list -n "$STG_NAME" -g "$RG" --query "[0].value" -o tsv)"
   "R2_ENDPOINT=https://$STG_NAME.blob.core.windows.net" "R2_BUCKET_NAME=receipts"
   "STORAGE_DIR=/home/storage" "TZ=Asia/Jakarta"
-  "SCM_DO_BUILD_DURING_DEPLOYMENT=true"
+  "SCM_DO_BUILD_DURING_DEPLOYMENT=false" "HOSTNAME=0.0.0.0"
   "CRON_SECRET=$CRON_SECRET"
 )
 if [ -n "$RESEND_API_KEY" ]; then SETTINGS+=("RESEND_API_KEY=$RESEND_API_KEY"); fi
@@ -257,49 +256,53 @@ if [ -n "$TELEGRAM_BOT_TOKEN" ]; then SETTINGS+=("TELEGRAM_BOT_TOKEN=$TELEGRAM_B
 if [ -n "$TELEGRAM_CHAT_ID" ]; then SETTINGS+=("TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID"); fi
 
 az webapp config appsettings set -g "$RG" -n "$WEBAPP_NAME" --settings "${SETTINGS[@]}" -o none
-az webapp config set -g "$RG" -n "$WEBAPP_NAME" --startup-file "npm run start:azure" -o none
+az webapp config set -g "$RG" -n "$WEBAPP_NAME" --startup-file "node server.js" -o none
 
-log "Mengemas & deploy source (Oryx build di server)..."
+# Dev deps hilang bila node_modules pernah di-prune -> install penuh
+[ -d node_modules/typescript ] || npm ci
+
+log "Init SQL + migrasi Prisma (dijalankan dari mesin ini terhadap Azure PG)..."
+DATABASE_URL="$DATABASE_URL" DIRECT_URL="$DIRECT_URL" \
+  npx prisma db execute --file docker/init-db.sql --url "$DIRECT_URL" \
+  || die "init SQL gagal (cek firewall/SSL Postgres)"
+DATABASE_URL="$DATABASE_URL" DIRECT_URL="$DIRECT_URL" npx prisma migrate deploy \
+  || die "prisma migrate deploy gagal"
+
+if [ "$SEED" = 1 ]; then
+  log "Seed data demo..."
+  DATABASE_URL="$DATABASE_URL" DIRECT_URL="$DIRECT_URL" npx prisma db seed \
+    || warn "seed gagal (lanjut tanpa data demo)"
+fi
+
+log "Build standalone + staging (prebuilt, tanpa build di server)..."
+DATABASE_URL="$DATABASE_URL" NEXT_PUBLIC_APP_URL="$WEBAPP_URL" NEXT_PUBLIC_APP_NAME="HPPin" \
+  npm run build > /tmp/p1-build.log 2>&1 || die "build lokal gagal — lihat /tmp/p1-build.log"
+rm -rf /tmp/hppin-dist
+cp -r .next/standalone /tmp/hppin-dist
+mkdir -p /tmp/hppin-dist/.next
+cp -r .next/static /tmp/hppin-dist/.next/static
+cp -r public /tmp/hppin-dist/public
 rm -f /tmp/hppin-app.zip
-zip -qr /tmp/hppin-app.zip . \
-  -x "node_modules/*" ".next/*" ".git/*" "storage/*" ".env*" "coverage/*" "*.log"
-az webapp deploy -g "$RG" -n "$WEBAPP_NAME" --src-path /tmp/hppin-app.zip --type zip -o none
+(cd /tmp/hppin-dist && zip -qr /tmp/hppin-app.zip .)
+log "Ukuran paket: $(du -h /tmp/hppin-app.zip | cut -f1)"
 
-log "== 5/6 n8n (Container App) =="
-ensure_env
-ENV_ID="$(az containerapp env show -g "$RG" -n "$ENV_NAME" --query id -o tsv)"
-create_placeholder "$APP_N8N"
-N8N_FQDN="$(fqdn_of "$APP_N8N")"
-log "n8n FQDN: https://$N8N_FQDN"
+az webapp deploy -g "$RG" -n "$WEBAPP_NAME" --src-path /tmp/hppin-app.zip --type zip --clean true -o none \
+  || warn "deploy API mengembalikan error (502 transient umum saat warmup)"
+for i in $(seq 1 60); do
+  st="$(az webapp log deployment list -n "$WEBAPP_NAME" -g "$RG" \
+    --query "[0].Complete" -o tsv 2>/dev/null || echo "")"
+  [ "$st" = "True" ] && { log "Deployment selesai"; break; }
+  sleep 10
+done
+[ "$st" = "True" ] || warn "Deployment belum melaporkan selesai — health check tetap dilakukan"
 
-recreate_app "$APP_N8N" \
-  --environment "$ENV_ID" \
-  --image "n8nio/n8n:latest" \
-  --ingress external --target-port 5678 --allow-insecure false \
-  --cpu 0.5 --memory 1Gi \
-  --secrets "n8n-encryption-key=$N8N_ENCRYPTION_KEY" "n8n-db-password=$DB_ADMIN_PASSWORD" \
-  --env-vars \
-    "WEBHOOK_URL=https://$N8N_FQDN/" "N8N_HOST=$N8N_FQDN" "N8N_PROTOCOL=https" \
-    "N8N_ENCRYPTION_KEY=secretref:n8n-encryption-key" \
-    "GENERIC_TIMEZONE=Asia/Jakarta" "TZ=Asia/Jakarta" \
-    "DB_TYPE=postgresdb" "DB_POSTGRESDB_HOST=$PG_FQDN" "DB_POSTGRESDB_PORT=5432" \
-    "DB_POSTGRESDB_DATABASE=hppin_db" "DB_POSTGRESDB_USER=hppin_admin" \
-    "DB_POSTGRESDB_PASSWORD=secretref:n8n-db-password" \
-    "DB_POSTGRESDB_SCHEMA=n8n" "DB_POSTGRESDB_SSL=true"
+log "== 5/6 n8n (Web App for Containers di plan $PLAN_NAME) =="
+ensure_n8n
+log "n8n URL: $N8N_URL"
 
 log "== 6/6 Health checks =="
 wait_http "$WEBAPP_URL" "/masuk"
-wait_http "https://$N8N_FQDN" "/healthz"
-
-if [ "$SEED" = 1 ]; then
-  log "Menjalankan prisma db seed lewat Kudu (App Service command API)..."
-  CREDS="$(az webapp deployment list-publishing-credentials -g "$RG" -n "$WEBAPP_NAME" --query "{u:publishingUserName,p:publishingPassword}" -o tsv)"
-  USER_="$(echo "$CREDS" | cut -f1)"; PASS_="$(echo "$CREDS" | cut -f2)"
-  curl -fsS -u "$USER_:$PASS_" -H "Content-Type: application/json" \
-    -X POST "https://${WEBAPP_NAME}.scm.azurewebsites.net/api/command" \
-    -d '{"command":"npm run db:seed","dir":"site/wwwroot"}' >/dev/null \
-    && log "seed dijalankan (lihat log Kudu)" || warn "seed gagal — jalankan manual via Kudu"
-fi
+wait_http "$N8N_URL" "/healthz"
 
 cat <<RINGKASAN
 
@@ -307,7 +310,7 @@ cat <<RINGKASAN
   DEPLOY SELESAI
 ============================================================
   P1  (HPPin) : $WEBAPP_URL
-  n8n         : https://$N8N_FQDN
+  n8n         : $N8N_URL
   Postgres    : $PG_FQDN (flexible server, SSL wajib)
   Foto struk  : $STG_NAME.blob.core.windows.net/receipts (S3 Gateway)
 
@@ -316,7 +319,7 @@ cat <<RINGKASAN
   2. Buat 2 bot Telegram di BotFather (test & prod) -> simpan token
      sbg credential Telegram di n8n (1 bot = 1 webhook, jangan dicampur)
   3. Isi RESEND_API_KEY di deploy/.env.production lalu re-run ./deploy/deploy.sh
-  4. Workflow n8n: cron harian -> HTTP Request ke
-     $WEBAPP_URL/api/dashboard/summary -> alert Telegram
+  4. Workflow n8n: import deploy/n8n/daily-alert-digest.json -> HTTP Request ke
+     $WEBAPP_URL/api/cron/alerts (lihat README)
 ============================================================
 RINGKASAN

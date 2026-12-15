@@ -7,7 +7,6 @@
     "dev": "next dev",
     "build": "prisma generate && next build",
     "start": "next start",
-    "start:azure": "prisma db execute --file docker/init-db.sql --url \"$DIRECT_URL\" && prisma migrate deploy && next start",
     "lint": "next lint",
     "test": "vitest run",
     "test:watch": "vitest",

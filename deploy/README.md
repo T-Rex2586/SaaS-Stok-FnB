@@ -5,85 +5,83 @@ Script idempoten — aman dijalankan berulang; resource hanya dibuat bila belum 
 ## Arsitektur
 
 ```
-rg-hppin/  (southeastasia, kecuali Postgres di eastasia)
-├── hppin-<id>.azurewebsites.net   App Service Linux (Node 22, plan F1 gratis)
-│                                  P1 dibangun server-side oleh Oryx (tanpa
-│                                  Docker/ACR), TLS otomatis
-├── sthppin<id>                    Storage Blob — container 'receipts'
-│                                  (foto struk via S3 Gateway, kompatibel
-│                                  @aws-sdk/client-s3 melalui env R2_*)
-├── cae-hppin                      Container Apps Environment EXPRESS
-│   └── n8n                        n8nio/n8n (image publik, TLS otomatis,
-│                                  auto scale-from-zero)
-└── pg-hppin<rand>                 PostgreSQL Flexible Server (Burstable B1ms,
-                                   DB hppin_db + schema n8n)
+rg-hppin/
+├── hppin-<id>.azurewebsites.net    App Service Linux (Node 22, plan B1, East Asia)
+│                                   P1 di-build standalone LOKAL lalu di-upload
+│                                   (tanpa Docker/ACR/Oryx), TLS otomatis
+├── n8n-<id>.azurewebsites.net      App Service Web App for Containers, image
+│                                   publik n8nio/n8n di plan yang sama, TLS otomatis
+├── sthppin<id>                     Storage Blob — container 'receipts'
+│                                   (foto struk via S3 Gateway, kompatibel
+│                                   @aws-sdk/client-s3 melalui env R2_*)
+└── pg-hppin<rand>                  PostgreSQL Flexible Server (Burstable B1ms,
+                                    East Asia), DB hppin_db + schema n8n
 ```
 
-- **Migrasi otomatis**: startup App Service menjalankan script `start:azure`
-  (`prisma db execute` init SQL → `prisma migrate deploy` → `next start`).
-  Init SQL membuat role RLS `hppin_app`, extension pgcrypto/pg_trgm, schema n8n.
+- **Build & migrasi terjadi lokal** di mesin yang menjalankan `deploy.sh`:
+  `prisma db execute` (init SQL: role RLS `hppin_app`, extension, schema n8n) →
+  `prisma migrate deploy` → `next build` (output standalone) → upload
+  `.next/standalone` + static + public. Server hanya menjalankan `node server.js`.
 - **TLS otomatis** di kedua host → syarat webhook Telegram terpenuhi.
-- Rahasia sebagai App Settings (P1) / Container Secrets (n8n), sumbernya
-  `deploy/.env.production` (gitignored, auto-generate saat pertama run).
+- Rahasia sebagai App Settings, sumbernya `deploy/.env.production` (gitignored,
+  auto-generate saat pertama run; `CRON_SECRET` & `PG_SERVER_NAME` dipersist
+  agar stabil antar deploy).
 
-## Kenapa bukan semua di Container Apps?
+## Kenapa bukan Container Apps / ACR / Oryx?
 
-azure-cli 2.94/RP kini membuat environment baru sebagai **Express**, yang tidak
-mendukung volume Azure Files — dan ACR Tasks (build image di cloud) **diblokir
-pada langganan Azure for Students**. Karena itu P1 memakai App Service (Oryx
-build tanpa Docker) dan n8n memakai image publik. Tidak ada build image lokal.
+Ditemukan lewat uji langsung pada langganan Azure for Students:
+azure-cli 2.94+ membuat environment **Express** yang **tidak mendukung volume
+Azure Files**; **ACR Tasks diblokir** (jadi `az acr build` & `containerapp up
+--source` gagal); image `n8nio/n8n` ditolak Express ("unsupported device
+nodes"); build Oryx di plan B1 menggantung >45 menit. Karena itu: prebuilt
+standalone + App Service untuk keduanya.
 
 ## Prasyarat
 
-1. `pip3 install azure-cli` + `az login` (langganan aktif). `zip` & `openssl`.
+1. `pip3 install azure-cli` + `az login` (langganan aktif). Butuh `zip`, `openssl`.
 2. `RESEND_API_KEY` di `.env.production` — **wajib** agar email verifikasi
    pendaftaran terkirim.
-3. Opsional: `GEMINI_API_KEY` (kosong = OCR fallback Tesseract.js).
+3. Opsional: `GEMINI_API_KEY` (kosong = OCR fallback Tesseract.js),
+   `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` (kirim digest otomatis).
 4. Token 2 bot Telegram dari BotFather — setelah n8n online.
 
 ## Pemakaian
 
 ```bash
-./deploy/deploy.sh          # deploy penuh (App Service + n8n)
+./deploy/deploy.sh          # deploy penuh (P1 + n8n)
 ./deploy/deploy.sh --seed   # + prisma db seed (data dummy demo)
-PLAN_SKU=B1 ./deploy/deploy.sh   # App Service selalu-hangat (~$13/bln)
+PLAN_SKU=B1 ./deploy/deploy.sh   # ganti SKU plan App Service (default B1)
 ```
 
+> `deploy.sh` menjalankan `next build` lokal — perlu Node 22 & `npm ci` sekali di
+> repo ini. Migrasi dijalankan dari mesin ini ke Azure Postgres (firewall `All`).
+
 **Setup pertama di n8n**: buat akun owner → credential Telegram per bot →
-workflow: cron harian → HTTP Request ke
-`https://<hppin>.azurewebsites.net/api/cron/alerts` → filter alert →
-kirim Telegram; Telegram Trigger untuk konfirmasi "Pesan/Tidak"
-(1 bot = 1 webhook — pisahkan bot test & prod).
+import `deploy/n8n/daily-alert-digest.json` (Schedule → HTTP POST digest →
+Telegram). Bot test & prod harus dipisah (1 bot = 1 webhook).
 
 ### Endpoint digest alert (untuk n8n / cron)
 
 ```bash
 curl -X POST "https://<hppin>.azurewebsites.net/api/cron/alerts" \
-  -H "x-cron-secret: $CRON_SECRET" \
-  -H "Content-Type: application/json" \
+  -H "x-cron-secret: $CRON_SECRET" -H "Content-Type: application/json" \
   -d '{"tenantId":"<uuid-tenant>"}'
 ```
 
-Respons JSON berisi `lowStock` (dengan `waMeLink` + `reorderMessage` siap-kirim),
-`priceRises`, `marginBreaches`, dan `summaryText` (siap dikirim ke Telegram).
-Bila `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` diisi di `.env.production`,
-digest otomatis dikirim ke Telegram (`telegramSent: true`); jika tidak,
-workflow n8n yang mengirim. Tombol "Pesan via WA" juga tampil di dashboard.
-
-**Workflow n8n versioned**: import `deploy/n8n/daily-alert-digest.json`
-(Schedule 07:00 → HTTP POST digest → Telegram). Ganti placeholder URL, secret,
-tenant id, dan chat id sesuai catatan di file.
+Respons: `lowStock` (dengan `waMeLink` + `reorderMessage` siap-kirim),
+`priceRises`, `marginBreaches`, `summaryText` (siap Telegram). Bila
+`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` diisi, digest dikirim otomatis
+(`telegramSent: true`). Tombol "Pesan via WA" juga tampil di dashboard.
 
 ## Biaya (perkiraan, dari kredit Azure for Students $100)
 
 | Komponen | Per bulan |
 |---|---|
+| App Service plan B1 (P1 + n8n berbagi) | ~$13 |
 | PostgreSQL Flexible B1ms + storage 32 GB | ~$16 |
-| App Service F1 (gratis) | $0 |
-| n8n Container App (auto scale-from-zero) | ~$0–5 |
 | Blob (foto struk) | ~$0.02 |
 
-Total ± **$16–21/bln** (dengan `PLAN_SKU=B1`: ±$30).
+Total ± **$29/bln**. F1 gratis tidak tersedia (kuota 0 di langganan ini).
 
 ## Teardown
 
@@ -93,14 +91,14 @@ az group delete -g rg-hppin -y    # hapus SEMUA resource yang dibuat script
 
 ## Catatan & keterbatasan
 
+- `shortcut:` **migrasi & build dijalankan lokal** — butuh Node 22 + akses
+  jaringan ke Postgres dari mesin deploy. Untuk CI nanti: jalankan langkah yang
+  sama di runner.
 - `shortcut:` **firewall Flexible Server terbuka (All IPs)** + SSL wajib —
   cukup untuk demo; password 32-hex random.
-- `shortcut:` **Plan F1** tidak selalu-hangat → request pertama bisa lambat
-  (cold start puluhan detik). Untuk demo pitching: `PLAN_SKU=B1`.
-- `shortcut:` **Azure Blob S3 Gateway** diakses via klien AWS S3 (`R2_ENDPOINT`).
-  Jika bermasalah: isi kredensial Cloudflare R2 di `.env.production` — modul
-  storage (`src/lib/storage/receipt-storage.ts`) sama.
-- `shortcut:` **Postgres dieksekusi di region eastasia** karena kapasitas
-  Burstable southeastasia penuh (SkuNotAvailable).
-- Nama server Postgres dipersist di `.env.production` (`PG_SERVER_NAME`) agar
-  re-run mengadopsi server yang sama.
+- `shortcut:` **`N8N_USER_FOLDER=/tmp/.n8n`** — volume `/home` App Service
+  menimpa `/home/node/.n8n` milik image n8n; data workflow ada di Postgres.
+- `shortcut:` **Postgres di region East Asia** (SE Asia kehabisan kapasitas
+  Burstable) dan **plan App Service di East Asia** (kuota SE Asia 0).
+- `shortcut:` **Azure Blob S3 Gateway** (`R2_ENDPOINT`). Alternatif: isi
+  kredensial Cloudflare R2 di `.env.production` — modul storage sama.
