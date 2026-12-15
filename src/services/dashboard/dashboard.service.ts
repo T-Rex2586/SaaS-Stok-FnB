@@ -1,4 +1,9 @@
 import { calculatePriceRecommendation } from "@/domain/pricing/recommender";
+import {
+  buildReorderMessage,
+  buildWaMeLink,
+  suggestReorderQty,
+} from "@/domain/alerts/reorder";
 import { withTenantRLS } from "@/lib/db/rls";
 
 export async function getDashboardAnalytics(tenantId: string, days: 30 | 90 = 30) {
@@ -29,7 +34,7 @@ export async function getDashboardAnalytics(tenantId: string, days: 30 | 90 = 30
       }),
       tx.priceHistory.findMany({
         where: { recordedAt: { gte: sinceDate } },
-        include: { ingredient: true },
+        include: { ingredient: true, supplier: true },
         orderBy: { recordedAt: "asc" },
       }),
       tx.menuHppSnapshot.findMany({
@@ -86,15 +91,48 @@ export async function getDashboardAnalytics(tenantId: string, days: 30 | 90 = 30
 
     const marginAlertMenus = serializedMenus.filter((m) => m.isMarginAlert);
 
+    // Pembelian terakhir per bahan (untuk draft reorder ke suplier)
+    const latestPurchaseByIngredient = new Map<
+      string,
+      (typeof priceHistories)[number]
+    >();
+    for (const ph of priceHistories) {
+      const prev = latestPurchaseByIngredient.get(ph.ingredientId);
+      if (!prev || ph.recordedAt > prev.recordedAt) {
+        latestPurchaseByIngredient.set(ph.ingredientId, ph);
+      }
+    }
+
     const lowStockIngredients = ingredients
       .filter((i) => Number(i.currentStock) <= Number(i.minStock))
-      .map((i) => ({
-        id: i.id,
-        name: i.name,
-        baseUnit: i.baseUnit,
-        currentStock: Number(i.currentStock),
-        minStock: Number(i.minStock),
-      }));
+      .map((i) => {
+        const latest = latestPurchaseByIngredient.get(i.id) ?? null;
+        const currentStock = Number(i.currentStock);
+        const minStock = Number(i.minStock);
+        const suggestedQty = suggestReorderQty(currentStock, minStock);
+        const reorderMessage = buildReorderMessage({
+          ingredientName: i.name,
+          suggestedQty,
+          baseUnit: i.baseUnit,
+          supplierName: latest?.supplier?.name ?? null,
+          lastPurchaseUnitPrice: latest?.purchaseUnitPrice ?? null,
+          lastPurchaseUnit: latest?.purchaseUnit ?? null,
+        });
+        return {
+          id: i.id,
+          name: i.name,
+          baseUnit: i.baseUnit,
+          currentStock,
+          minStock,
+          suggestedQty,
+          supplierName: latest?.supplier?.name ?? null,
+          supplierPhone: latest?.supplier?.phone ?? null,
+          lastPurchaseUnitPrice: latest?.purchaseUnitPrice ?? null,
+          lastPurchaseUnit: latest?.purchaseUnit ?? null,
+          reorderMessage,
+          waMeLink: buildWaMeLink(latest?.supplier?.phone, reorderMessage),
+        };
+      });
 
     // Hitung bahan dengan persentase kenaikan harga terbesar selama periode 30/90 hari
     const groupedHistory = new Map<

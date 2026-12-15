@@ -60,6 +60,13 @@ interface DashboardData {
     baseUnit: string;
     currentStock: number;
     minStock: number;
+    suggestedQty?: number;
+    supplierName?: string | null;
+    supplierPhone?: string | null;
+    lastPurchaseUnitPrice?: number | null;
+    lastPurchaseUnit?: string | null;
+    reorderMessage?: string;
+    waMeLink?: string | null;
   }>;
   topPriceIncreases: Array<{
     ingredientId: string;
@@ -446,7 +453,7 @@ export default function DashboardPage() {
                   {data.lowStockIngredients.map((ing) => (
                     <div
                       key={ing.id}
-                      className="flex items-center justify-between rounded-xl border border-amber-200/70 bg-amber-50/50 px-3.5 py-2.5"
+                      className="flex flex-col gap-2 rounded-xl border border-amber-200/70 bg-amber-50/50 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div>
                         <p className="text-sm font-semibold text-slate-900">
@@ -454,11 +461,25 @@ export default function DashboardPage() {
                         </p>
                         <p className="text-xs text-slate-600">
                           Minimum: {ing.minStock.toLocaleString("id-ID")} {ing.baseUnit}
+                          {ing.supplierName ? ` • Suplier: ${ing.supplierName}` : ""}
                         </p>
                       </div>
-                      <Badge tone="warning">
-                        Sisa {ing.currentStock.toLocaleString("id-ID")} {ing.baseUnit}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="warning">
+                          Sisa {ing.currentStock.toLocaleString("id-ID")} {ing.baseUnit}
+                        </Badge>
+                        {ing.waMeLink && (
+                          <a
+                            href={ing.waMeLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-9 items-center rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                            title={ing.reorderMessage}
+                          >
+                            Pesan via WA
+                          </a>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

@@ -61,6 +61,7 @@ if [ ! -f "$ENV_FILE" ]; then
   sed \
     -e "s|__JWT_SECRET__|$(openssl rand -hex 32)|" \
     -e "s|__BILLING_WEBHOOK_SECRET__|$(openssl rand -hex 24)|" \
+    -e "s|__CRON_SECRET__|$(openssl rand -hex 24)|" \
     -e "s|__DB_ADMIN_PASSWORD__|$(openssl rand -hex 16)|" \
     -e "s|__DB_APP_PASSWORD__|$(openssl rand -hex 16)|" \
     -e "s|__N8N_ENCRYPTION_KEY__|$(openssl rand -hex 24)|" \
@@ -80,7 +81,19 @@ RESEND_FROM_EMAIL="${RESEND_FROM_EMAIL:-HPPin <onboarding@resend.dev>}"
 GEMINI_API_KEY="${GEMINI_API_KEY:-}"
 GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.5-flash}"
 BILLING_WEBHOOK_SECRET="${BILLING_WEBHOOK_SECRET:-$(openssl rand -hex 24)}"
+CRON_SECRET="${CRON_SECRET:-$(openssl rand -hex 24)}"
+TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
+TELEGRAM_CHAT_ID="${TELEGRAM_CHAT_ID:-}"
 PG_SERVER_NAME="${PG_SERVER_NAME:-}"
+
+# Persist secret scheduler agar stabil antar deploy (dipakai workflow n8n)
+if ! grep -q '^CRON_SECRET=' "$ENV_FILE"; then
+  echo "CRON_SECRET=\"$CRON_SECRET\"" >> "$ENV_FILE"
+fi
+if ! grep -q '^TELEGRAM_BOT_TOKEN=' "$ENV_FILE"; then
+  echo 'TELEGRAM_BOT_TOKEN=""' >> "$ENV_FILE"
+  echo 'TELEGRAM_CHAT_ID=""' >> "$ENV_FILE"
+fi
 
 [ -n "$RESEND_API_KEY" ] || warn "RESEND_API_KEY kosong: email verifikasi pendaftaran TIDAK akan terkirim"
 [ -n "$GEMINI_API_KEY" ] || warn "GEMINI_API_KEY kosong: OCR memakai fallback Tesseract.js"
@@ -236,9 +249,12 @@ SETTINGS=(
   "R2_ENDPOINT=https://$STG_NAME.blob.core.windows.net" "R2_BUCKET_NAME=receipts"
   "STORAGE_DIR=/home/storage" "TZ=Asia/Jakarta"
   "SCM_DO_BUILD_DURING_DEPLOYMENT=true"
+  "CRON_SECRET=$CRON_SECRET"
 )
 if [ -n "$RESEND_API_KEY" ]; then SETTINGS+=("RESEND_API_KEY=$RESEND_API_KEY"); fi
 if [ -n "$GEMINI_API_KEY" ]; then SETTINGS+=("GEMINI_API_KEY=$GEMINI_API_KEY"); fi
+if [ -n "$TELEGRAM_BOT_TOKEN" ]; then SETTINGS+=("TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN"); fi
+if [ -n "$TELEGRAM_CHAT_ID" ]; then SETTINGS+=("TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID"); fi
 
 az webapp config appsettings set -g "$RG" -n "$WEBAPP_NAME" --settings "${SETTINGS[@]}" -o none
 az webapp config set -g "$RG" -n "$WEBAPP_NAME" --startup-file "npm run start:azure" -o none

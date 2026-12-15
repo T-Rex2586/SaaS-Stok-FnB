@@ -51,9 +51,28 @@ PLAN_SKU=B1 ./deploy/deploy.sh   # App Service selalu-hangat (~$13/bln)
 
 **Setup pertama di n8n**: buat akun owner → credential Telegram per bot →
 workflow: cron harian → HTTP Request ke
-`https://<hppin>.azurewebsites.net/api/dashboard/summary` → filter alert →
+`https://<hppin>.azurewebsites.net/api/cron/alerts` → filter alert →
 kirim Telegram; Telegram Trigger untuk konfirmasi "Pesan/Tidak"
 (1 bot = 1 webhook — pisahkan bot test & prod).
+
+### Endpoint digest alert (untuk n8n / cron)
+
+```bash
+curl -X POST "https://<hppin>.azurewebsites.net/api/cron/alerts" \
+  -H "x-cron-secret: $CRON_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"tenantId":"<uuid-tenant>"}'
+```
+
+Respons JSON berisi `lowStock` (dengan `waMeLink` + `reorderMessage` siap-kirim),
+`priceRises`, `marginBreaches`, dan `summaryText` (siap dikirim ke Telegram).
+Bila `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` diisi di `.env.production`,
+digest otomatis dikirim ke Telegram (`telegramSent: true`); jika tidak,
+workflow n8n yang mengirim. Tombol "Pesan via WA" juga tampil di dashboard.
+
+**Workflow n8n versioned**: import `deploy/n8n/daily-alert-digest.json`
+(Schedule 07:00 → HTTP POST digest → Telegram). Ganti placeholder URL, secret,
+tenant id, dan chat id sesuai catatan di file.
 
 ## Biaya (perkiraan, dari kredit Azure for Students $100)
 
