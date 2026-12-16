@@ -2,6 +2,7 @@ import { validateExtractedReceipt } from "@/domain/ocr/validator";
 import { checkSlidingWindowRateLimit } from "@/domain/saas/plans";
 import { convertToBaseUnit } from "@/domain/units/converter";
 import { AuthError } from "@/lib/auth/session";
+import { withDeadline } from "@/lib/async-deadline";
 import { withTenantRLS } from "@/lib/db/rls";
 import {
   StorageDriverType,
@@ -64,17 +65,31 @@ export async function processAndCreateDraftReceipt(params: ProcessReceiptUploadP
 
     if (isGeminiConfigured()) {
       try {
-        extracted = await extractReceiptWithGemini({
-          imageBuffer: params.imageBuffer,
-          mimeType: params.mimeType,
-        });
+        extracted = await withDeadline(
+          extractReceiptWithGemini({
+            imageBuffer: params.imageBuffer,
+            mimeType: params.mimeType,
+          }),
+          30_000,
+          "Gemini Vision melebihi 30 detik"
+        );
         ocrProvider = "GEMINI";
         usedGemini = true;
       } catch (err) {
         fallbackReason =
           err instanceof Error ? err.message : "Gagal memanggil Gemini Vision API";
-        extracted = await extractReceiptWithTesseract(params.imageBuffer);
-        ocrProvider = "TESSERACT_FALLBACK";
+        try {
+          extracted = await withDeadline(
+            extractReceiptWithTesseract(params.imageBuffer),
+            175_000,
+            "OCR Tesseract melebihi 175 detik"
+          );
+          ocrProvider = "TESSERACT_FALLBACK";
+        } catch (ocrErr) {
+          // Tampilkan alasan Gemini agar akar masalah terlihat di balasan bot
+          const ocrMsg = ocrErr instanceof Error ? ocrErr.message : "OCR gagal";
+          throw new Error(`${ocrMsg} — alasan Gemini: ${fallbackReason}`);
+        }
       }
     } else {
       fallbackReason = "GEMINI_API_KEY belum diisi, menggunakan Tesseract.js lokal";

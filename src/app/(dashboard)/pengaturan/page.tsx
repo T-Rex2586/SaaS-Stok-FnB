@@ -81,6 +81,11 @@ interface TenantOverviewData {
     createdAt: string;
     actor: { fullName: string; email: string } | null;
   }>;
+  telegram?: {
+    connected: boolean;
+    chatIdMasked: string | null;
+    botUsername: string | null;
+  };
 }
 
 function formatStorageKb(bytesStr: string): string {
@@ -113,6 +118,9 @@ export default function PengaturanSaaSPage() {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [tgCode, setTgCode] = useState<string | null>(null);
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgError, setTgError] = useState<string | null>(null);
 
   async function reloadSettings() {
     setLoading(true);
@@ -164,6 +172,43 @@ export default function PengaturanSaaSPage() {
       await reloadSettings();
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleCreateTelegramCode() {
+    setTgBusy(true);
+    setTgError(null);
+    try {
+      const res = await fetch("/api/telegram/link", { method: "POST" });
+      const json = await res.json();
+      if (!res.ok) {
+        setTgError(json.error || "Gagal membuat kode Telegram.");
+        return;
+      }
+      setTgCode(json.code);
+    } catch {
+      setTgError("Tidak dapat menghubungi server.");
+    } finally {
+      setTgBusy(false);
+    }
+  }
+
+  async function handleUnlinkTelegram() {
+    setTgBusy(true);
+    setTgError(null);
+    try {
+      const res = await fetch("/api/telegram/link", { method: "DELETE" });
+      if (!res.ok) {
+        const json = await res.json();
+        setTgError(json.error || "Gagal memutuskan Telegram.");
+        return;
+      }
+      setTgCode(null);
+      await reloadSettings();
+    } catch {
+      setTgError("Tidak dapat menghubungi server.");
+    } finally {
+      setTgBusy(false);
     }
   }
 
@@ -854,6 +899,56 @@ export default function PengaturanSaaSPage() {
           </Card>
         </div>
       </section>
+
+      {/* Bagian: Nota via Telegram */}
+      <Card className="p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Nota via Telegram</h2>
+            <p className="text-xs text-slate-600">
+              Kirim foto nota suplier lewat bot Telegram — nota otomatis jadi draf untuk
+              dikonfirmasi di web.
+            </p>
+          </div>
+          <Badge tone={data.telegram?.connected ? "success" : "warning"}>
+            {data.telegram?.connected ? "Terhubung" : "Belum terhubung"}
+          </Badge>
+        </div>
+
+        {data.telegram?.connected ? (
+          <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-slate-700">
+              Chat Telegram <strong>{data.telegram.chatIdMasked}</strong> terhubung. Kirim foto
+              nota kapan saja ke bot.
+            </p>
+            <Button variant="outline" onClick={handleUnlinkTelegram} disabled={tgBusy}>
+              Putuskan
+            </Button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button onClick={handleCreateTelegramCode} disabled={tgBusy}>
+                Buat Kode Taut
+              </Button>
+              {tgCode && (
+                <span className="ledger-num rounded-lg bg-slate-900 px-3.5 py-2 font-mono text-lg font-bold tracking-widest text-white">
+                  {tgCode}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600">
+              Kirim{" "}
+              <code className="font-mono font-bold">/start {tgCode ?? "KODE"}</code> ke bot
+              {data.telegram?.botUsername
+                ? ` @${data.telegram.botUsername}`
+                : " Telegram HPPin"}{" "}
+              dari aplikasi Telegram. Kode berlaku 15 menit dan sekali pakai.
+            </p>
+          </div>
+        )}
+        {tgError && <p className="text-xs font-semibold text-rose-700">{tgError}</p>}
+      </Card>
 
       {/* Bagian 4: Catatan Audit */}
       <Card className="p-5 sm:p-6 space-y-3">

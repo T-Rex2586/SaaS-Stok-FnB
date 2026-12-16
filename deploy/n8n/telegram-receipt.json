@@ -1,0 +1,175 @@
+{
+  "name": "HPPin — Nota via Telegram (upload nota → draf)",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "id": "tg-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [-220, 0],
+      "credentials": { "telegramApi": { "id": "GANTI_CREDENTIAL_TELEGRAM", "name": "HPPin Bot" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "version": 2 },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.message.photo ? true : ($json.message.document && ($json.message.document.mime_type || '').startsWith('image/') ? true : false) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-photo",
+      "name": "Ada Foto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "fileId": "={{ $json.message.document ? $json.message.document.file_id : $json.message.photo.slice(-1)[0].file_id }}"
+      },
+      "id": "tg-getfile",
+      "name": "Telegram getFile",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [220, -120],
+      "credentials": { "telegramApi": { "id": "GANTI_CREDENTIAL_TELEGRAM", "name": "HPPin Bot" } }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.telegram.org/file/botGANTI_BOT_TOKEN/{{ $json.file_path }}",
+        "options": { "response": { "response": { "responseFormat": "file" } } }
+      },
+      "id": "tg-download",
+      "name": "Unduh Berkas",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, -120]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://hppin-eb3cad47.azurewebsites.net/api/telegram/ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-telegram-secret", "value": "GANTI_TELEGRAM_INGEST_SECRET" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            { "parameterType": "formBinaryData", "name": "image", "inputDataFieldName": "data" },
+            { "name": "chatId", "value": "={{ $('Telegram Trigger').item.json.message.chat.id }}" }
+          ]
+        },
+        "options": { "timeout": 180000 }
+      },
+      "id": "p1-ingest-photo",
+      "name": "POST /api/telegram/ingest (foto)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [660, -120]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://hppin-eb3cad47.azurewebsites.net/api/telegram/ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-telegram-secret", "value": "GANTI_TELEGRAM_INGEST_SECRET" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            { "name": "chatId", "value": "={{ $json.message.chat.id }}" },
+            { "name": "text", "value": "={{ $json.message.text }}" }
+          ]
+        },
+        "options": { "timeout": 30000 }
+      },
+      "id": "p1-ingest-text",
+      "name": "POST /api/telegram/ingest (teks)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [220, 140]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "={{ $json.reply || 'Nota diproses.' }}",
+        "additionalFields": {}
+      },
+      "id": "tg-reply-photo",
+      "name": "Balas (foto)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [880, -120],
+      "credentials": { "telegramApi": { "id": "GANTI_CREDENTIAL_TELEGRAM", "name": "HPPin Bot" } }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "={{ $json.reply || 'Perintah tidak dikenali.' }}",
+        "additionalFields": {}
+      },
+      "id": "tg-reply-text",
+      "name": "Balas (teks)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [440, 140],
+      "credentials": { "telegramApi": { "id": "GANTI_CREDENTIAL_TELEGRAM", "name": "HPPin Bot" } }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [[{ "node": "Ada Foto?", "type": "main", "index": 0 }]]
+    },
+    "Ada Foto?": {
+      "main": [
+        [{ "node": "Telegram getFile", "type": "main", "index": 0 }],
+        [{ "node": "POST /api/telegram/ingest (teks)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Telegram getFile": {
+      "main": [[{ "node": "Unduh Berkas", "type": "main", "index": 0 }]]
+    },
+    "Unduh Berkas": {
+      "main": [[{ "node": "POST /api/telegram/ingest (foto)", "type": "main", "index": 0 }]]
+    },
+    "POST /api/telegram/ingest (foto)": {
+      "main": [[{ "node": "Balas (foto)", "type": "main", "index": 0 }]]
+    },
+    "POST /api/telegram/ingest (teks)": {
+      "main": [[{ "node": "Balas (teks)", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "meta": {
+    "catatan": [
+      "Ganti GANTI_CREDENTIAL_TELEGRAM: buat credential Telegram (token bot dari BotFather) lalu pilih di node Telegram Trigger/getFile/Balas.",
+      "Ganti GANTI_BOT_TOKEN di node 'Unduh Berkas' dengan token bot yang sama (atau set env TELEGRAM_BOT_TOKEN di n8n lalu pakai {{ $env.TELEGRAM_BOT_TOKEN }}).",
+      "Ganti GANTI_TELEGRAM_INGEST_SECRET dengan TELEGRAM_INGEST_SECRET dari deploy/.env.production.",
+      "URL P1 (https://hppin-eb3cad47.azurewebsites.net) sesuaikan bila nama app berubah.",
+      "Alur: foto nota -> pipeline OCR -> nota DRAFT_REVIEW + balasan berisi tautan review. Perintah /start <KODE> & /unlink ditangani endpoint yang sama.",
+      "Aktifkan workflow ini supaya Telegram mendaftarkan webhook ke n8n (1 bot = 1 webhook, jangan dipakai workflow Telegram Trigger lain)."
+    ]
+  }
+}

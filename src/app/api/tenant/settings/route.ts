@@ -6,6 +6,7 @@ import {
   getTenantSettingsAndBilling,
   updateTenantProfileSettings,
 } from "@/services/saas/team-billing.service";
+import { getTelegramLinkStatus } from "@/services/telegram/link.service";
 
 const UpdateProfileSchema = z.object({
   name: z.string().min(2, "Nama usaha minimal 2 karakter"),
@@ -16,7 +17,10 @@ export async function GET() {
   try {
     const session = await requireSession();
     const overview = await getTenantSettingsAndBilling(session.tenantId);
-    return NextResponse.json(toJsonSafe(overview));
+    const telegram = await getTelegramLinkStatus(session.userId);
+    return NextResponse.json(
+      toJsonSafe({ ...overview, telegram: { ...telegram, botUsername: process.env.TELEGRAM_BOT_USERNAME ?? null } })
+    );
   } catch (err) {
     return handleApiError(err);
   }

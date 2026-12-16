@@ -28,7 +28,9 @@ export async function extractReceiptWithGemini(
   }
 
   const modelName = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-  const ai = new GoogleGenAI({ apiKey });
+  // Tanpa timeout eksplisit SDK tidak punya deadline -> request bisa menggantung
+  // sampai timeout gateway App Service.
+  const ai = new GoogleGenAI({ apiKey, httpOptions: { timeout: 30_000 } });
 
   const response = await ai.models.generateContent({
     model: modelName,

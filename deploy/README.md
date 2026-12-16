@@ -12,8 +12,7 @@ rg-hppin/
 ├── n8n-<id>.azurewebsites.net      App Service Web App for Containers, image
 │                                   publik n8nio/n8n di plan yang sama, TLS otomatis
 ├── sthppin<id>                     Storage Blob — container 'receipts'
-│                                   (foto struk via S3 Gateway, kompatibel
-│                                   @aws-sdk/client-s3 melalui env R2_*)
+│                                   (foto struk via SDK @azure/storage-blob)
 └── pg-hppin<rand>                  PostgreSQL Flexible Server (Burstable B1ms,
                                     East Asia), DB hppin_db + schema n8n
 ```
@@ -96,6 +95,10 @@ az group delete -g rg-hppin -y    # hapus SEMUA resource yang dibuat script
   sama di runner.
 - `shortcut:` **firewall Flexible Server terbuka (All IPs)** + SSL wajib —
   cukup untuk demo; password 32-hex random.
+- `shortcut:` **Foto struk disimpan di Azure Blob Storage** via SDK resmi
+  `@azure/storage-blob` (Azure S3 Gateway menolak SigV4 SDK aws → 403).
+  Alternatif: isi kredensial Cloudflare R2 di `.env.production` — driver
+  `receipt-storage.ts` mendukung R2, Azure, dan lokal.
 - `shortcut:` **`N8N_USER_FOLDER=/tmp/.n8n`** — volume `/home` App Service
   menimpa `/home/node/.n8n` milik image n8n; data workflow ada di Postgres.
 - `shortcut:` **Postgres di region East Asia** (SE Asia kehabisan kapasitas

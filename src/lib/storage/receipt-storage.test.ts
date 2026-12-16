@@ -49,6 +49,13 @@ describe("storeReceiptImage + loadReceiptImage (LOCAL)", () => {
   let storageDir: string;
 
   beforeEach(async () => {
+    // Driver harus deterministik: bersihkan konfigurasi cloud (bisa datang dari .env)
+    delete process.env.R2_ACCOUNT_ID;
+    delete process.env.R2_ACCESS_KEY_ID;
+    delete process.env.R2_SECRET_ACCESS_KEY;
+    delete process.env.R2_BUCKET_NAME;
+    delete process.env.R2_ENDPOINT;
+    delete process.env.AZURE_STORAGE_CONNECTION_STRING;
     storageDir = await mkdtemp(path.join(os.tmpdir(), "hppin-storage-"));
     process.env.STORAGE_DIR = storageDir;
   });

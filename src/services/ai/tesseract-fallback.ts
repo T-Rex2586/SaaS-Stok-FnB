@@ -144,17 +144,47 @@ export function parseReceiptTextHeuristically(
 /**
  * Fallback OCR lokal menggunakan Tesseract.js ketika Gemini API tidak dikonfigurasi atau gagal.
  */
+/** Batas waktu OCR (ms). Tesseract di plan kecil bisa jauh lebih lambat dari
+ * anggaran request gateway — lebih baik gagal cepat dengan pesan jelas. */
+const OCR_TIMEOUT_MS = Number(process.env.OCR_TIMEOUT_MS ?? 170_000);
+
+/** Worker Tesseract di-cache: memuat wasm + data bahasa itu mahal (~puluhan
+ * detik di plan 1 vCPU); membuat ulang per request menghabiskan anggaran. */
+type TesseractWorker = Awaited<ReturnType<typeof createWorker>>;
+let cachedWorker: TesseractWorker | null = null;
+let cachedLang: string | null = null;
+
+async function getWorker(lang: string): Promise<TesseractWorker> {
+  if (cachedWorker && cachedLang === lang) return cachedWorker;
+  if (cachedWorker) {
+    await cachedWorker.terminate().catch(() => undefined);
+    cachedWorker = null;
+  }
+  cachedWorker = await createWorker(lang);
+  cachedLang = lang;
+  return cachedWorker;
+}
+
 export async function extractReceiptWithTesseract(
   imageBuffer: Buffer
 ): Promise<ExtractedReceiptPayload> {
-  const worker = await createWorker("ind+eng");
-  try {
-    const { data } = await worker.recognize(imageBuffer);
-    const avgConf = Number.isFinite(data.confidence)
-      ? Math.max(0.4, Math.min(0.74, data.confidence / 100))
-      : 0.6;
-    return parseReceiptTextHeuristically(data.text, avgConf);
-  } finally {
-    await worker.terminate();
-  }
+  const worker = await getWorker("ind+eng");
+  const { data } = await Promise.race([
+    worker.recognize(imageBuffer),
+    new Promise<never>((_, reject) =>
+      setTimeout(
+        () =>
+          reject(
+            new Error(
+              "OCR Tesseract melebihi batas waktu — isi GEMINI_API_KEY (region yang didukung) untuk OCR cepat"
+            )
+          ),
+        OCR_TIMEOUT_MS
+      )
+    ),
+  ]);
+  const avgConf = Number.isFinite(data.confidence)
+    ? Math.max(0.4, Math.min(0.74, data.confidence / 100))
+    : 0.6;
+  return parseReceiptTextHeuristically(data.text, avgConf);
 }

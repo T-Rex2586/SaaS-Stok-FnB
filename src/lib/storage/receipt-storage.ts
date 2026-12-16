@@ -15,7 +15,7 @@ import { AuthError } from "@/lib/auth/session";
  * selain itu folder lokal STORAGE_DIR (default ./storage).
  */
 
-export type StorageDriverType = "LOCAL" | "R2";
+export type StorageDriverType = "LOCAL" | "R2" | "AZURE";
 
 const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
 const MIME_EXT: Record<string, string> = {
@@ -43,6 +43,27 @@ interface R2Config {
   bucket: string;
 }
 
+interface AzureBlobConfig {
+  connectionString: string;
+  container: string;
+}
+
+function resolveAzureBlobConfig(): AzureBlobConfig | null {
+  const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING;
+  if (!connectionString) return null;
+  return {
+    connectionString,
+    container: process.env.AZURE_STORAGE_CONTAINER || "receipts",
+  };
+}
+
+/** Prioritas driver cloud: R2 (Cloudflare) lalu Azure Blob, fallback lokal. */
+function resolveCloudDriver(): StorageDriverType {
+  if (resolveR2Config()) return "R2";
+  if (resolveAzureBlobConfig()) return "AZURE";
+  return "LOCAL";
+}
+
 function resolveR2Config(): R2Config | null {
   const accountId = process.env.R2_ACCOUNT_ID;
   const accessKeyId = process.env.R2_ACCESS_KEY_ID;
@@ -59,9 +80,15 @@ function getR2Client(config: R2Config): S3Client {
     process.env.R2_ENDPOINT ||
     `https://${config.accountId}.r2.cloudflarestorage.com`;
   return new S3Client({
-    region: process.env.R2_REGION || "auto",
+    // Azure S3 Gateway hanya menerima SigV4 klasik (region us-east-1);
+    // Cloudflare R2 mengabaikan nilai region ("auto").
+    region: process.env.R2_REGION || (process.env.R2_ENDPOINT ? "us-east-1" : "auto"),
     endpoint,
     forcePathStyle: true,
+    // SDK v3 baru menambahkan checksum CRC32 (aws-chunked) yang TIDAK didukung
+    // Azure Blob S3 Gateway -> wajib "WHEN_REQUIRED".
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
     credentials: {
       accessKeyId: config.accessKeyId,
       secretAccessKey: config.secretAccessKey,
@@ -145,6 +172,20 @@ export async function storeReceiptImage(
     return { relativePath, storageDriver: "R2", byteLength: buffer.byteLength };
   }
 
+  const azure = resolveAzureBlobConfig();
+  if (azure) {
+    const { BlobServiceClient } = await import("@azure/storage-blob");
+    const container = BlobServiceClient.fromConnectionString(
+      azure.connectionString
+    ).getContainerClient(azure.container);
+    await container
+      .getBlockBlobClient(relativePath)
+      .upload(buffer, buffer.byteLength, {
+        blobHTTPHeaders: { blobContentType: mimeType },
+      });
+    return { relativePath, storageDriver: "AZURE", byteLength: buffer.byteLength };
+  }
+
   const abs = path.resolve(localStorageDir(), ...relativePath.split("/"));
   await mkdir(path.dirname(abs), { recursive: true });
   await writeFile(abs, buffer);
@@ -161,7 +202,9 @@ export async function loadReceiptImage(
     segments[segments.length - 1].split(".").pop()?.toLowerCase() ?? "";
   const fallbackType = EXT_CONTENT_TYPE[ext] ?? "application/octet-stream";
   const resolvedDriver: StorageDriverType =
-    driver === "R2" || driver === "LOCAL" ? driver : resolveR2Config() ? "R2" : "LOCAL";
+    driver === "R2" || driver === "AZURE" || driver === "LOCAL"
+      ? driver
+      : resolveCloudDriver();
 
   try {
     if (resolvedDriver === "R2") {
@@ -180,6 +223,20 @@ export async function loadReceiptImage(
         buffer: Buffer.from(bytes),
         contentType: res.ContentType ?? fallbackType,
       };
+    }
+
+    if (resolvedDriver === "AZURE") {
+      const azure = resolveAzureBlobConfig();
+      if (!azure) {
+        throw new Error("Driver AZURE dipakai tetapi AZURE_STORAGE_CONNECTION_STRING kosong");
+      }
+      const { BlobServiceClient } = await import("@azure/storage-blob");
+      const container = BlobServiceClient.fromConnectionString(
+        azure.connectionString
+      ).getContainerClient(azure.container);
+      const blob = container.getBlockBlobClient(relativePath);
+      const buffer = await blob.downloadToBuffer();
+      return { buffer, contentType: fallbackType };
     }
 
     // Defence-in-depth: resolusi absolut tetap harus di dalam STORAGE_DIR.

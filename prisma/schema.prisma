@@ -72,6 +72,7 @@ enum InvitationStatus {
 enum AuthTokenPurpose {
   EMAIL_VERIFY
   PASSWORD_RESET
+  TELEGRAM_LINK
 }
 
 enum DeliveryChannel {
@@ -155,6 +156,7 @@ model User {
   isSuperAdmin    Boolean   @default(false) @map("is_super_admin")
   emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(6)
   isActive        Boolean   @default(true) @map("is_active")
+  telegramChatId  String?   @unique @map("telegram_chat_id")
   createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant          Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)

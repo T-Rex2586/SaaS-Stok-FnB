@@ -64,6 +64,7 @@ if [ ! -f "$ENV_FILE" ]; then
     -e "s|__JWT_SECRET__|$(openssl rand -hex 32)|" \
     -e "s|__BILLING_WEBHOOK_SECRET__|$(openssl rand -hex 24)|" \
     -e "s|__CRON_SECRET__|$(openssl rand -hex 24)|" \
+    -e "s|__TELEGRAM_INGEST_SECRET__|$(openssl rand -hex 24)|" \
     -e "s|__DB_ADMIN_PASSWORD__|$(openssl rand -hex 16)|" \
     -e "s|__DB_APP_PASSWORD__|$(openssl rand -hex 16)|" \
     -e "s|__N8N_ENCRYPTION_KEY__|$(openssl rand -hex 24)|" \
@@ -84,9 +85,25 @@ GEMINI_API_KEY="${GEMINI_API_KEY:-}"
 GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.5-flash}"
 BILLING_WEBHOOK_SECRET="${BILLING_WEBHOOK_SECRET:-$(openssl rand -hex 24)}"
 CRON_SECRET="${CRON_SECRET:-$(openssl rand -hex 24)}"
+TELEGRAM_INGEST_SECRET="${TELEGRAM_INGEST_SECRET:-$(openssl rand -hex 24)}"
+TELEGRAM_BOT_USERNAME="${TELEGRAM_BOT_USERNAME:-}"
 TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
 TELEGRAM_CHAT_ID="${TELEGRAM_CHAT_ID:-}"
 PG_SERVER_NAME="${PG_SERVER_NAME:-}"
+
+# Kredensial opsional boleh diambil dari .env (dev lokal yang sudah diisi) bila
+# .env.production belum memuatnya; nilai di .env.production selalu menang.
+env_or_file() { # $1 = nama variabel
+  local cur="${!1:-}"
+  if [ -n "$cur" ]; then printf '%s' "$cur"; return; fi
+  [ -f .env ] && sed -n "s/^$1=\"\{0,1\}\([^\"\n]*\)\"\{0,1\}$/\1/p" .env | tail -1
+}
+RESEND_API_KEY="$(env_or_file RESEND_API_KEY)"
+GEMINI_API_KEY="$(env_or_file GEMINI_API_KEY)"
+R2_ACCOUNT_ID="$(env_or_file R2_ACCOUNT_ID)"
+R2_ACCESS_KEY_ID="$(env_or_file R2_ACCESS_KEY_ID)"
+R2_SECRET_ACCESS_KEY="$(env_or_file R2_SECRET_ACCESS_KEY)"
+R2_BUCKET_NAME="$(env_or_file R2_BUCKET_NAME)"
 
 # Persist secret scheduler agar stabil antar deploy (dipakai workflow n8n)
 if ! grep -q '^CRON_SECRET=' "$ENV_FILE"; then
@@ -95,6 +112,12 @@ fi
 if ! grep -q '^TELEGRAM_BOT_TOKEN=' "$ENV_FILE"; then
   echo 'TELEGRAM_BOT_TOKEN=""' >> "$ENV_FILE"
   echo 'TELEGRAM_CHAT_ID=""' >> "$ENV_FILE"
+fi
+if ! grep -q '^TELEGRAM_INGEST_SECRET=' "$ENV_FILE"; then
+  echo "TELEGRAM_INGEST_SECRET=\"$TELEGRAM_INGEST_SECRET\"" >> "$ENV_FILE"
+fi
+if ! grep -q '^TELEGRAM_BOT_USERNAME=' "$ENV_FILE"; then
+  echo 'TELEGRAM_BOT_USERNAME=""' >> "$ENV_FILE"
 fi
 
 [ -n "$RESEND_API_KEY" ] || warn "RESEND_API_KEY kosong: email verifikasi pendaftaran TIDAK akan terkirim"
@@ -243,20 +266,34 @@ SETTINGS=(
   "NEXT_PUBLIC_APP_URL=$WEBAPP_URL" "NEXT_PUBLIC_APP_NAME=HPPin"
   "RESEND_FROM_EMAIL=$RESEND_FROM_EMAIL" "GEMINI_MODEL=$GEMINI_MODEL"
   "BILLING_WEBHOOK_SECRET=$BILLING_WEBHOOK_SECRET"
-  "R2_ACCOUNT_ID=$STG_NAME" "R2_ACCESS_KEY_ID=$STG_NAME"
-  "R2_SECRET_ACCESS_KEY=$(az storage account keys list -n "$STG_NAME" -g "$RG" --query "[0].value" -o tsv)"
-  "R2_ENDPOINT=https://$STG_NAME.blob.core.windows.net" "R2_BUCKET_NAME=receipts"
   "STORAGE_DIR=/home/storage" "TZ=Asia/Jakarta"
   "SCM_DO_BUILD_DURING_DEPLOYMENT=false" "HOSTNAME=0.0.0.0"
   "CRON_SECRET=$CRON_SECRET"
+  "TELEGRAM_INGEST_SECRET=$TELEGRAM_INGEST_SECRET"
 )
 if [ -n "$RESEND_API_KEY" ]; then SETTINGS+=("RESEND_API_KEY=$RESEND_API_KEY"); fi
 if [ -n "$GEMINI_API_KEY" ]; then SETTINGS+=("GEMINI_API_KEY=$GEMINI_API_KEY"); fi
 if [ -n "$TELEGRAM_BOT_TOKEN" ]; then SETTINGS+=("TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN"); fi
 if [ -n "$TELEGRAM_CHAT_ID" ]; then SETTINGS+=("TELEGRAM_CHAT_ID=$TELEGRAM_CHAT_ID"); fi
+if [ -n "$TELEGRAM_BOT_USERNAME" ]; then SETTINGS+=("TELEGRAM_BOT_USERNAME=$TELEGRAM_BOT_USERNAME"); fi
+
+# Foto struk: R2 (Cloudflare) bila kredensial tersedia, jika tidak Azure Blob
+if [ -n "$R2_ACCOUNT_ID" ] && [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ]; then
+  SETTINGS+=("R2_ACCOUNT_ID=$R2_ACCOUNT_ID" "R2_ACCESS_KEY_ID=$R2_ACCESS_KEY_ID" \
+             "R2_SECRET_ACCESS_KEY=$R2_SECRET_ACCESS_KEY" \
+             "R2_BUCKET_NAME=${R2_BUCKET_NAME:-hppin-receipts}")
+  log "Penyimpanan foto struk: Cloudflare R2 (${R2_BUCKET_NAME:-hppin-receipts})"
+else
+  SETTINGS+=("AZURE_STORAGE_CONNECTION_STRING=$(az storage account show-connection-string -n "$STG_NAME" -g "$RG" --query connectionString -o tsv)" \
+             "AZURE_STORAGE_CONTAINER=receipts")
+  log "Penyimpanan foto struk: Azure Blob (receipts)"
+fi
 
 az webapp config appsettings set -g "$RG" -n "$WEBAPP_NAME" --settings "${SETTINGS[@]}" -o none
 az webapp config set -g "$RG" -n "$WEBAPP_NAME" --startup-file "node server.js" -o none
+# App settings/startup di atas memicu restart SCM; beri jeda sebelum deploy
+# (Kalau tidak: "Deployment has been stopped due to SCM container restart")
+sleep 30
 
 # Dev deps hilang bila node_modules pernah di-prune -> install penuh
 [ -d node_modules/typescript ] || npm ci
@@ -291,8 +328,8 @@ rm -f /tmp/hppin-app.zip
 (cd /tmp/hppin-dist && zip -qr /tmp/hppin-app.zip .)
 log "Ukuran paket: $(du -h /tmp/hppin-app.zip | cut -f1)"
 
-az webapp deploy -g "$RG" -n "$WEBAPP_NAME" --src-path /tmp/hppin-app.zip --type zip --clean true -o none \
-  || warn "deploy API mengembalikan error (502 transient umum saat warmup)"
+az webapp deployment source config-zip -g "$RG" -n "$WEBAPP_NAME" --src /tmp/hppin-app.zip -o none \
+  || warn "config-zip mengembalikan error (cek log deployment)"
 for i in $(seq 1 60); do
   st="$(az webapp log deployment list -n "$WEBAPP_NAME" -g "$RG" \
     --query "[0].Complete" -o tsv 2>/dev/null || echo "")"
