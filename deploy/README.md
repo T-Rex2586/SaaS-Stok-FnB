@@ -22,6 +22,15 @@ rg-hppin/
   `prisma migrate deploy` → `next build` (output standalone) → upload
   `.next/standalone` + static + public. Server hanya menjalankan `node server.js`.
 - **TLS otomatis** di kedua host → syarat webhook Telegram terpenuhi.
+- **Region App Service = koreacentral**: Gemini API memblokir geo East Asia
+  ("User location is not supported"), sedangkan japaneast/centralindia dilarang
+  policy langganan dan Southeast Asia kuotanya 0. `deploy.sh` memindahkan
+  plan/app otomatis bila `APP_LOCATION` berbeda (nama app dipertahankan →
+  URL tidak berubah).
+- **OCR**: `GEMINI_API_KEY` wajib untuk pemakaian nyata (Vision, ~2–10 detik).
+  Fallback Tesseract.js dipakai bila kunci kosong — di plan B1 praktis terlalu
+  lambat (timeout 175 dtk). Semua panggilan OCR dibatasi waktu (Gemini 30 dtk,
+  Tesseract 175 dtk, route 200 dtk) supaya bot selalu membalas.
 - Rahasia sebagai App Settings, sumbernya `deploy/.env.production` (gitignored,
   auto-generate saat pertama run; `CRON_SECRET` & `PG_SERVER_NAME` dipersist
   agar stabil antar deploy).
@@ -81,6 +90,29 @@ Respons: `lowStock` (dengan `waMeLink` + `reorderMessage` siap-kirim),
 | Blob (foto struk) | ~$0.02 |
 
 Total ± **$29/bln**. F1 gratis tidak tersedia (kuota 0 di langganan ini).
+
+## Kirim nota dari Telegram
+
+1. Buat bot di BotFather → simpan token sebagai credential Telegram di n8n.
+2. Import `deploy/n8n/telegram-receipt.json` di n8n, ganti placeholder
+   (URL app, `TELEGRAM_INGEST_SECRET` dari `deploy/.env.production`, token bot di
+   node "Unduh Berkas"), lalu **aktifkan workflow** agar Telegram mendaftarkan
+   webhook ke n8n.
+3. Di aplikasi web: **Pengaturan → Nota via Telegram → Buat Kode Taut**, lalu
+   kirim `/start <KODE>` ke bot dari akun Telegram pemilik usaha.
+4. Kirim foto nota ke bot → nota jadi **DRAFT_REVIEW** dan bot membalas tautan
+   review. Konfirmasi tetap dilakukan manusia di web.
+
+Endpoint yang dipakai n8n (gagal-tertutup, wajib header `x-telegram-secret`):
+
+```bash
+curl -X POST "https://<hppin>.azurewebsites.net/api/telegram/ingest" \
+  -H "x-telegram-secret: $TELEGRAM_INGEST_SECRET" \
+  -F "chatId=<id-chat>" -F "image=@nota.jpg"
+```
+
+Uji cepat tanpa Telegram: pakai perintah di atas dengan `chatId` yang sudah
+ditautkan → respons berisi `receiptId`, `reviewUrl`, `itemCount`, `reply`.
 
 ## Teardown
 

@@ -37,7 +37,9 @@ RG="rg-hppin"
 PLAN_NAME="asp-hppin"
 PLAN_SKU="${PLAN_SKU:-B1}"        # B1 = selalu-hangat (~$13/bln); F1 = gratis
                                   # (kuota F1 langganan ini 0 — dipakai app lain)
-APP_LOCATION="${APP_LOCATION:-eastasia}"  # kuota App Service SE Asia = 0
+APP_LOCATION="${APP_LOCATION:-koreacentral}"  # eastasia diblokir geo utk Gemini API
+                                              # (kuota App Service SE Asia = 0, policy)
+                                              # koreacentral: diizinkan + Gemini didukung
 
 SEED=0
 while [ $# -gt 0 ]; do
@@ -204,6 +206,24 @@ ensure_pg() {
 webapp_exists() { az webapp show -g "$RG" -n "$WEBAPP_NAME" -o none 2>/dev/null; }
 
 ensure_webapp() {
+  # Region harus pindah (mis. dari eastasia yang diblokir geo Gemini API):
+  # hapus app + plan lama lalu buat plan baru; NAMA app dipertahankan sehingga
+  # URL publiknya tidak berubah.
+  local cur_loc=""
+  if az appservice plan show -g "$RG" -n "$PLAN_NAME" -o none 2>/dev/null; then
+    cur_loc="$(az appservice plan show -g "$RG" -n "$PLAN_NAME" --query location -o tsv)"
+  fi
+  if [ -n "$cur_loc" ] && [ "$cur_loc" != "$APP_LOCATION" ]; then
+    warn "Plan $PLAN_NAME ada di $cur_loc, diminta $APP_LOCATION — rekreasi (URL tetap)"
+    local app
+    for app in "$WEBAPP_NAME" "$WEBAPP_N8N"; do
+      if az webapp show -g "$RG" -n "$app" -o none 2>/dev/null; then
+        az webapp delete -g "$RG" -n "$app" -o none
+      fi
+    done
+    az appservice plan delete -g "$RG" -n "$PLAN_NAME" --yes -o none
+    sleep 20
+  fi
   az appservice plan show -g "$RG" -n "$PLAN_NAME" -o none 2>/dev/null \
     || az appservice plan create -g "$RG" -n "$PLAN_NAME" -l "$APP_LOCATION" \
          --sku "$PLAN_SKU" --is-linux -o none
